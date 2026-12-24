@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import csv
 import hashlib
+from itertools import pairwise
 import json
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,12 @@ import torch
 
 DTYPE = torch.float64
 DEFAULT_NUMERICS = {"rtol": 1e-10, "atol": 1e-12, "gap_rtol": 1e-8}
+
+
+def sample_weights(widths, rng, scale=1.0):
+    """Independent Gaussian matrices in forward order, scaled by fan-in."""
+    return [torch.randn(out_dim, in_dim, generator=rng, dtype=DTYPE) * (scale / math.sqrt(in_dim))
+            for in_dim, out_dim in pairwise(widths)]
 
 
 def _child_seed(seed: int, name: str) -> int:
@@ -37,6 +45,7 @@ def _validate_spec(spec: Mapping[str, Any], name: str, *, is_v: bool = False) ->
         "identity": {"kind"},
         "scaled_identity": {"kind", "scale"},
         "diagonal": {"kind", "values", "spectrum", "min", "max", "seed"},
+        "hidden_grouped_diagonal": {"kind", "values", "spectrum", "min", "max", "seed"},
         "spd": {"kind", "values", "spectrum", "min", "max", "seed"},
         "svd": {"kind", "values", "spectrum", "min", "max", "seed"},
         "active_linear": {"kind", "min", "max", "rest"},
@@ -49,7 +58,7 @@ def _validate_spec(spec: Mapping[str, Any], name: str, *, is_v: bool = False) ->
     unknown = set(spec) - allowed_by_kind[kind]
     if unknown:
         raise ValueError(f"{name}: unknown or inapplicable fields for {kind}: {sorted(map(str, unknown))}")
-    if kind in {"svd", "spd", "diagonal"} and "values" in spec:
+    if kind in {"svd", "spd", "diagonal", "hidden_grouped_diagonal"} and "values" in spec:
         if any(key in spec for key in ("min", "max", "spectrum")):
             raise ValueError(f"{name}: explicit values cannot be combined with min, max, or spectrum")
     return kind
@@ -85,7 +94,7 @@ def _read_matrix(spec: Mapping[str, Any], base_dir: str | Path | None, name: str
 def _spectrum(
     spec: Mapping[str, Any], size: int, name: str, *, seed: int, descending: bool,
 ) -> torch.Tensor:
-    """Read positive values, or generate a linear or uniform random spectrum."""
+    """Generate a spectrum; paired uniform draws have a fixed midpoint mean."""
     if "values" in spec:
         values = _tensor(spec["values"], f"{name}.values")
         if values.shape != (size,):
@@ -94,8 +103,8 @@ def _spectrum(
             raise ValueError(f"{name}.values must be strictly positive")
         return values
     spectrum = spec.get("spectrum", "linear")
-    if spectrum not in {"linear", "uniform"}:
-        raise ValueError(f"{name}: spectrum must be linear or uniform, or supply explicit values")
+    if spectrum not in {"linear", "uniform", "paired_uniform"}:
+        raise ValueError(f"{name}: spectrum must be linear, uniform, or paired_uniform, or supply explicit values")
     low = float(spec.get("min", 1.0))
     high = float(spec.get("max", low))
     if not 0 < low <= high:
@@ -103,6 +112,13 @@ def _spectrum(
     if spectrum == "uniform":
         rng = _generator(_child_seed(seed, "spectrum"))
         return low + (high - low) * torch.rand(size, generator=rng, dtype=DTYPE, device="cpu")
+    if spectrum == "paired_uniform":
+        rng = _generator(_child_seed(seed, "spectrum"))
+        values = low + (high - low) * torch.rand(size // 2, generator=rng, dtype=DTYPE, device="cpu")
+        values = torch.cat((values, low + high - values))
+        if size % 2:
+            values = torch.cat((values, torch.tensor([(low + high) / 2], dtype=DTYPE, device="cpu")))
+        return values[torch.randperm(size, generator=rng, device="cpu")]
     start, end = (high, low) if descending else (low, high)
     return torch.linspace(start, end, size, dtype=DTYPE, device="cpu")
 
@@ -144,21 +160,28 @@ def validate_spd_matrix(
 
 def _spd(
     spec: Mapping[str, Any], size: int, seed: int, base_dir: str | Path | None,
-    numerics: Mapping[str, float], name: str, *, rank: int | None = None,
+    numerics: Mapping[str, float], name: str, *, rank: int | None = None, hidden_width: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     kind = _validate_spec(spec, name)
     if kind == "identity":
         matrix = torch.eye(size, dtype=DTYPE, device="cpu")
     elif kind == "scaled_identity":
         matrix = float(spec.get("scale", 1.0)) * torch.eye(size, dtype=DTYPE, device="cpu")
-    elif kind in {"diagonal", "spd"}:
+    elif kind in {"diagonal", "hidden_grouped_diagonal", "spd"}:
         matrix_seed = spec.get("seed", _child_seed(seed, name))
         values = _spectrum(spec, size, name, seed=matrix_seed, descending=False)
-        if kind == "diagonal":
-            matrix = torch.diag(values)
-        else:
+        if kind == "hidden_grouped_diagonal":
+            if hidden_width is None:
+                raise ValueError("hidden_grouped_diagonal requires parameter-space learning rates")
+            values = values.sort().values
+            if name == "Lambda2":
+                # W1 rows and W2 columns correspond to the hidden neurons.
+                values = values.reshape(hidden_width, -1).T.flatten()
+        if kind == "spd":
             basis = _orthogonal(size, _generator(matrix_seed))
             matrix = (basis * values.unsqueeze(0)) @ basis.T
+        else:
+            matrix = torch.diag(values)
     elif kind == "active_linear":
         if rank is None:
             raise ValueError(f"{name}: active_linear is only supported for Lambda1")
@@ -176,9 +199,7 @@ def _spd(
     else:  # file
         matrix = _read_matrix(spec, base_dir, name)
     eigenvalues, eigenvectors = validate_spd_matrix(matrix, size, numerics, name)
-    root = (eigenvectors * eigenvalues.sqrt().unsqueeze(0)) @ eigenvectors.T
-    inverse_root = (eigenvectors * eigenvalues.rsqrt().unsqueeze(0)) @ eigenvectors.T
-    return matrix, root, inverse_root
+    return matrix, eigenvalues, eigenvectors
 
 
 def numerical_rank(matrix: torch.Tensor, numerics: Mapping[str, float]) -> int:
@@ -226,30 +247,36 @@ def make_problem(
         raise ValueError(f"V has numerical rank {actual_rank}; configured rank is {rank}")
     result = {"d": d, "m": m, "h": h, "rank": rank, "V": V, "numerics": numerics, "seed": seed}
     for name, size in (("Sigma_x", d), ("Sigma_epsilon", m)):
-        matrix, root, inverse_root = _spd(task.get(name, {"kind": "identity"}), size, seed, base_dir, numerics, name)
+        matrix, eigenvalues, eigenvectors = _spd(
+            task.get(name, {"kind": "identity"}), size, seed, base_dir, numerics, name,
+        )
         result[name] = matrix
-        result[f"{name}_sqrt"] = root
-        result[f"{name}_inv_sqrt"] = inverse_root
+        result[f"{name}_sqrt"] = (eigenvectors * eigenvalues.sqrt()) @ eigenvectors.T
+        result[f"{name}_inv_sqrt"] = (eigenvectors * eigenvalues.rsqrt()) @ eigenvectors.T
     return result
 
 
 def make_rule(
     rule_config: Mapping[str, Any], problem: Mapping[str, Any], seed: int | None = None,
-    base_dir: str | Path | None = None,
-) -> dict[str, torch.Tensor]:
+    base_dir: str | Path | None = None, *, space: str = "rows",
+) -> dict[str, Any]:
+    """Build learning-rate matrices on layer rows or on all row-stacked parameters."""
     seed = problem["seed"] if seed is None else seed
-    rule = {}
-    for name, size in (("Lambda1", problem["h"]), ("Lambda2", problem["m"])):
+    h, d, m = problem["h"], problem["d"], problem["m"]
+    rule = {"space": space} if space == "parameters" else {}
+    for name, rows, columns in (("Lambda1", h, d), ("Lambda2", m, h)):
+        size = rows * columns if space == "parameters" else rows
         matrix, _, _ = _spd(
             rule_config.get(name, {"kind": "identity"}), size, seed, base_dir,
             problem["numerics"], name, rank=problem["rank"] if name == "Lambda1" else None,
+            hidden_width=h if space == "parameters" else None,
         )
         rule[name] = matrix
     return rule
 
 
 def sample_batch(problem: Mapping[str, Any], n: int, rng: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
-    """Draw X[n,d] and Y[n,m] using only the supplied CPU generator."""
-    X = torch.randn(n, problem["d"], dtype=DTYPE, generator=rng, device="cpu") @ problem["Sigma_x_sqrt"]
-    epsilon = torch.randn(n, problem["m"], dtype=DTYPE, generator=rng, device="cpu") @ problem["Sigma_epsilon_sqrt"]
+    """Draw X[n,d] and Y[n,m] using only the supplied generator on its device."""
+    X = torch.randn(n, problem["d"], dtype=DTYPE, generator=rng, device=rng.device) @ problem["Sigma_x_sqrt"]
+    epsilon = torch.randn(n, problem["m"], dtype=DTYPE, generator=rng, device=rng.device) @ problem["Sigma_epsilon_sqrt"]
     return X, X @ problem["V"].T + epsilon

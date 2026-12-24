@@ -1,0 +1,228 @@
+# Nine conditions; mean-one spectra, paired across widths and structures.
+problem:
+  dimensions:
+    d: 32
+    m: 32
+    h: 64
+    rank: 32
+  V:
+    kind: svd
+    spectrum: linear
+    max: 4.0
+    min: 1.0
+  Sigma_x:
+    kind: identity
+  Sigma_epsilon:
+    kind: identity
+rules:
+  sgd:
+    label: $\Lambda_1=\Lambda_2=I$
+    color: '#222222'
+    linestyle: '-'
+    Lambda1:
+      kind: identity
+    Lambda2:
+      kind: identity
+  spectrum_10_diagonal:
+    label: 'Diagonal: [0.9, 1.1]'
+    color: '#0072B2'
+    linestyle: '-'
+    Lambda1:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.9
+      max: 1.1
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.9
+      max: 1.1
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_25_dense:
+    label: 'Dense: [0.75, 1.25]'
+    color: '#009E73'
+    linestyle: --
+    Lambda1:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.75
+      max: 1.25
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.75
+      max: 1.25
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_50_diagonal:
+    label: 'Diagonal: [0.5, 1.5]'
+    color: '#E69F00'
+    linestyle: '-'
+    Lambda1:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.5
+      max: 1.5
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.5
+      max: 1.5
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_50_dense:
+    label: 'Dense: [0.5, 1.5]'
+    color: '#E69F00'
+    linestyle: --
+    Lambda1:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.5
+      max: 1.5
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.5
+      max: 1.5
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_70_diagonal:
+    label: 'Diagonal: [0.3, 1.7]'
+    color: '#AA4499'
+    linestyle: '-'
+    Lambda1:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.3
+      max: 1.7
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.3
+      max: 1.7
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_90_dense:
+    label: 'Dense: [0.1, 1.9]'
+    color: '#D62728'
+    linestyle: --
+    Lambda1:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.1
+      max: 1.9
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.1
+      max: 1.9
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_90_diagonal:
+    label: 'Diagonal: [0.1, 1.9]'
+    color: '#D62728'
+    linestyle: '-'
+    Lambda1:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.1
+      max: 1.9
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: diagonal
+      spectrum: paired_uniform
+      min: 0.1
+      max: 1.9
+      seed:
+      - 23
+      - 24
+      - 25
+  spectrum_98_dense:
+    label: 'Dense: [0.02, 1.98]'
+    color: '#6B4C24'
+    linestyle: --
+    Lambda1:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.02
+      max: 1.98
+      seed:
+      - 17
+      - 18
+      - 19
+    Lambda2:
+      kind: spd
+      spectrum: paired_uniform
+      min: 0.02
+      max: 1.98
+      seed:
+      - 23
+      - 24
+      - 25
+train:
+  eta: 0.001
+  batch_size: 16
+  steps: 200000000
+  init_scale: 0.1
+  logging:
+    eval_every: 10000
+    checkpoint_every: 100000
+    tail_fraction: 0.2
+seeds:
+  problem: 11
+  init:
+  - 101
+  - 102
+  - 103
+  data:
+  - 201
+  - 202
+  - 203
+numerics:
+  rtol: 1.0e-10
+  atol: 1.0e-12
+  gap_rtol: 1.0e-08
+runtime:
+  device: cuda:0
+  dtype: float64
+  threads: 1

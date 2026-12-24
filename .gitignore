@@ -26,3 +26,6 @@ htmlcov/
 Thumbs.db
 
 # Keep uv.lock and .python-version in version control.
+
+# Offline cluster environments
+/runtime*.tar.gz

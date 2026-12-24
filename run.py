@@ -10,6 +10,7 @@ import platform
 
 import torch
 
+import balance
 from configuration import expand_runs, load_config
 from problem import make_problem, make_rule
 from theory import compute_target
@@ -35,14 +36,12 @@ def environment_info(device: str) -> dict:
     }
 
 
-def require_cuda(name: str) -> torch.device:
-    device = torch.device(name)
+def prepare_runtime(runtime: dict) -> None:
+    device = torch.device(runtime["device"])
     if device.type != "cuda":
-        raise ValueError("Training requires a CUDA GPU; CPU is not supported. Use --device cuda:0.")
-    if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is unavailable. Install the project's GPU dependencies and run on a GPU server.")
+        raise ValueError("Training requires a CUDA GPU. Use --device cuda:0.")
     torch.cuda.get_device_properties(device)
-    return device
+    torch.set_num_threads(runtime["threads"])
 
 
 def _execute(problem: dict, rule: dict, target: dict, config: dict, metadata: dict,
@@ -68,7 +67,7 @@ def _execute(problem: dict, rule: dict, target: dict, config: dict, metadata: di
 
 
 def run_new(configs: list[dict]) -> None:
-    require_cuda(configs[0]["runtime"]["device"])
+    prepare_runtime(configs[0]["runtime"])
     records = Path(configs[0]["runtime"]["records_dir"])
     records.mkdir(parents=True, exist_ok=True)
     for config in configs:
@@ -76,39 +75,42 @@ def run_new(configs: list[dict]) -> None:
         if any((records / f"{run_id}{suffix}").exists() for suffix in (".json", ".csv", ".pt")):
             raise FileExistsError(f"{run_id} already exists; choose a new ID or use --resume")
 
-    torch.set_num_threads(configs[0]["runtime"]["threads"])
-    problem = make_problem(configs[0])
-    rules, targets = {}, {}
-    for config in configs:
-        name = config["rule_name"]
-        if name not in rules:
-            rules[name] = make_rule(config["rules"][name], problem)
-            targets[name] = compute_target(problem, rules[name])
+    is_balance = configs[0].get("experiment") == "balance"
+    problem = balance.make_problem(configs[0]) if is_balance else make_problem(configs[0])
     environment = environment_info(configs[0]["runtime"]["device"])
     for config in configs:
         runtime, name = config["runtime"], config["rule_name"]
+        if is_balance:
+            rule, target = balance.make_rule(config, problem), None
+        else:
+            rule = make_rule(config["rules"][name], problem, space=config["learning_rate_space"])
+            target = compute_target(problem, rule)
         metadata = {
             "format_version": 1, "run_id": runtime["run_id"], "suite_id": runtime["suite_id"],
             "rule_name": name, "repeat": config["repeat"], "environment": environment,
             "created_at": _now(), "resume_history": [],
         }
-        _execute(problem, rules[name], targets[name], config, metadata)
+        _execute(problem, rule, target, config, metadata)
 
 
-def resume(path: Path, *, until_step: int | None = None, device: str | None = None) -> None:
+def resume(
+    path: Path, *, until_step: int | None = None, device: str | None = None,
+    checkpoint_every: int | None = None,
+) -> None:
     path = path.resolve()
     state = torch.load(path, map_location="cpu", weights_only=True)
     config = deepcopy(state["config"])
+    if checkpoint_every is not None:
+        config["train"]["logging"]["checkpoint_every"] = checkpoint_every
     if device is not None:
         config["runtime"]["device"] = device
-    require_cuda(config["runtime"]["device"])
+    prepare_runtime(config["runtime"])
     metadata = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
     # Metadata retains the intended endpoint if a prior continuation was interrupted.
     config["train"]["steps"] = metadata["config"]["train"]["steps"] if until_step is None else until_step
     if config["train"]["steps"] < state["step"]:
         raise ValueError("--until-step cannot precede the saved checkpoint step")
     config["runtime"].update(records_dir=str(path.parent), run_id=path.stem)
-    torch.set_num_threads(config["runtime"]["threads"])
     metadata["resume_history"].append({
         "at": _now(), "from_step": state["step"], "until_step": config["train"]["steps"],
         "environment": environment_info(config["runtime"]["device"]),
@@ -119,31 +121,43 @@ def resume(path: Path, *, until_step: int | None = None, device: str | None = No
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--config", type=Path, help="YAML configuration (default: config.yaml beside this script)")
-    source.add_argument("--resume", type=Path, help="Continue a saved .pt checkpoint and matching .json")
+    source.add_argument("--config", type=Path, help="YAML configuration (default: configs/config_parameters.yaml)")
+    source.add_argument("--resume", type=Path, help="Continue a .pt checkpoint or every checkpoint in a suite directory")
+    parser.add_argument("--from-checkpoint", type=Path, help="Start a new experiment from saved weights, with new config and random stream")
     parser.add_argument("--run-id", help="Suite ID; actual IDs append the rule and zero-based repeat")
     parser.add_argument("--records", type=Path, help="Result root; runs go in <root>/<run-id>/ (default: ./records)")
     parser.add_argument("--rule", help="Run one configured rule")
     parser.add_argument("--repeat", type=int, help="Run one zero-based paired seed index")
-    parser.add_argument("--device", help="CUDA GPU: cuda or cuda:N (default: configured cuda:0)")
+    parser.add_argument("--device", help="CUDA GPU: cuda or cuda:N (default: configured device)")
     parser.add_argument("--steps", type=int, help="Total steps for a new run")
     parser.add_argument("--until-step", type=int, help="New total step count when resuming")
+    parser.add_argument("--checkpoint-every", type=int, help="Checkpoint interval when resuming")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.checkpoint_every is not None and args.checkpoint_every <= 0:
+        parser.error("--checkpoint-every must be positive")
     if args.resume:
-        if any(value is not None for value in (args.run_id, args.records, args.rule, args.repeat, args.steps)):
-            parser.error("--resume accepts only --until-step and --device overrides")
-        resume(args.resume, until_step=args.until_step, device=args.device)
+        if any(value is not None for value in (args.run_id, args.records, args.rule, args.repeat, args.steps, args.from_checkpoint)):
+            parser.error("--resume accepts only --until-step, --device and --checkpoint-every overrides")
+        paths = sorted(args.resume.glob("*.pt")) if args.resume.is_dir() else [args.resume]
+        if not paths:
+            parser.error("The selected directory contains no checkpoints")
+        for path in paths:
+            resume(path, until_step=args.until_step, device=args.device,
+                   checkpoint_every=args.checkpoint_every)
     else:
-        if not args.run_id or args.until_step is not None:
-            parser.error("New experiments require --run-id; --until-step is only for --resume")
-        config = load_config(args.config or ROOT / "config.yaml")
+        if not args.run_id or args.until_step is not None or args.checkpoint_every is not None:
+            parser.error("New experiments require --run-id; --until-step and --checkpoint-every are only for --resume")
+        config = load_config(args.config or ROOT / "configs/config_parameters.yaml")
         configs = expand_runs(config, args.run_id, args.records or Path("records"),
                               rule_name=args.rule, repeat=args.repeat, device=args.device, steps=args.steps)
+        if args.from_checkpoint:
+            for config in configs:
+                config["runtime"]["initial_checkpoint"] = str(args.from_checkpoint.resolve())
         run_new(configs)
     return 0
 

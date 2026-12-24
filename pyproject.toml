@@ -23,6 +23,6 @@ url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
 default = true
 
 [tool.pytest.ini_options]
-testpaths = ["."]
+testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"

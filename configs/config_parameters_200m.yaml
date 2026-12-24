@@ -1,0 +1,44 @@
+learning_rate_space: parameters
+problem:
+  dimensions: {d: 32, m: 32, h: 64, rank: 32}
+  V: {kind: svd, spectrum: linear, max: 4.0, min: 1.0}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+# Within each repeat the wide rules have identical eigenvalues in each layer.
+rules:
+  sgd:
+    label: 'Stochastic gradient descent'
+    color: '#222222'
+    Lambda1: {kind: identity}
+    Lambda2: {kind: identity}
+  dense_narrow:
+    label: 'Dense, [0.5, 1.5]'
+    color: '#0072B2'
+    linestyle: '--'
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.5, max: 1.5, seed: [17, 18, 19]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.5, max: 1.5, seed: [23, 24, 25]}
+  dense_wide:
+    label: 'Dense, [0.2, 1.8]'
+    color: '#D55E00'
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [17, 18, 19]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [23, 24, 25]}
+  diagonal_wide:
+    label: 'Random diagonal, [0.2, 1.8]'
+    color: '#009E73'
+    linestyle: '-.'
+    Lambda1: {kind: diagonal, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [17, 18, 19]}
+    Lambda2: {kind: diagonal, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [23, 24, 25]}
+  diagonal_grouped:
+    label: 'Diagonal with increasing order, [0.2, 1.8]'
+    color: '#AA4499'
+    Lambda1: {kind: hidden_grouped_diagonal, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [17, 18, 19]}
+    Lambda2: {kind: hidden_grouped_diagonal, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [23, 24, 25]}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  init_scale: 0.1
+  steps: 200000000
+  logging: {dense_early: true, eval_every: 10000, checkpoint_every: 100000, tail_fraction: 0.2}
+seeds: {problem: 11, init: [101, 102, 103], data: [201, 202, 203]}

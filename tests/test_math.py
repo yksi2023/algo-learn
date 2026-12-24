@@ -74,7 +74,7 @@ def test_dense_rectangular_rank_deficient_minimizer():
     assert gradient_penalty(problem, rule, W1, W2) == pytest.approx(target["min_penalty"], rel=1e-10, abs=1e-12)
     assert int(torch.linalg.matrix_rank(target["K_theory"])) == 2
     metrics = evaluate(W1, W2, problem, rule, target, batch_size=16, eta=0.001)
-    assert set(metrics) == {"fit_excess", "k_relative_error", "shape_error", "entropy"}
+    assert set(metrics) == {"fit_excess", "k_relative_error", "shape_error", "entropy", "population_loss"}
     assert metrics["fit_excess"] < 1e-20
     assert metrics["k_relative_error"] < 1e-10
     assert metrics["shape_error"] < 1e-10
@@ -82,6 +82,39 @@ def test_dense_rectangular_rank_deficient_minimizer():
         assert_close(problem[f"{name}_sqrt"] @ problem[f"{name}_sqrt"], problem[name])
         identity = torch.eye(problem[name].shape[0], dtype=torch.float64)
         assert_close(problem[f"{name}_sqrt"] @ problem[f"{name}_inv_sqrt"], identity)
+
+
+def test_flattened_dense_rule_selects_the_same_weighted_gram_at_both_minimizers():
+    cfg = config(d=3, m=2, h=4, rank=2)
+    cfg["problem"].update({
+        "V": {"kind": "svd", "values": [3, 1]},
+        "Sigma_x": {"kind": "spd", "min": 0.4, "max": 1.8},
+        "Sigma_epsilon": {"kind": "spd", "min": 0.7, "max": 1.5},
+    })
+    problem = make_problem(cfg)
+    noise, inputs = problem["Sigma_epsilon"], problem["Sigma_x"]
+    spec = {"kind": "spd", "min": 0.4, "max": 2.0}
+    rule = make_rule({"Lambda1": spec, "Lambda2": spec}, problem, space="parameters")
+    target = compute_target(problem, rule)
+    raw_grams = []
+    for sign in (1, -1):
+        Q = target["Q"].clone()
+        Q[:, 0] *= sign
+        W1, W2 = construct_minimizer(problem, rule, target | {"Q": Q})
+        assert_close(W2 @ W1, problem["V"])
+        assert_close(W1.T @ target["Gamma2"] @ W1, target["K_theory"])
+        metrics = evaluate(W1, W2, problem, rule, target, batch_size=16, eta=0.001)
+        assert metrics["k_relative_error"] < 1e-10
+        assert metrics["shape_error"] < 1e-10
+        raw_grams.append(W1.T @ W1)
+
+        # At exact fit the two gradient second moments factor in row-stacked coordinates.
+        moment1 = torch.kron((W2.T @ noise @ W2).contiguous(), inputs.contiguous())
+        moment2 = torch.kron(noise.contiguous(), (W1 @ inputs @ W1.T).contiguous())
+        penalty = 4 * float((rule["Lambda1"] * moment1).sum() + (rule["Lambda2"] * moment2).sum())
+        assert penalty == pytest.approx(target["min_penalty"], rel=1e-10)
+        assert gradient_penalty(problem, rule, W1, W2) == pytest.approx(penalty, rel=1e-10)
+    assert not torch.allclose(*raw_grams)
 
 
 def test_named_task_streams_are_independent():
@@ -125,6 +158,50 @@ def test_uniform_diagonal_and_dense_matrices_share_the_seeded_spectrum():
     assert not torch.equal(values, values.sort().values)
     assert not torch.allclose(values.sort().values, torch.linspace(0.5, 3.0, 8, dtype=torch.float64))
     assert torch.count_nonzero(dense - torch.diag(torch.diag(dense))) > 0
+
+
+def test_grouped_parameter_rates_use_rows_of_W1_and_columns_of_W2():
+    problem = make_problem(config(d=2, m=3, h=4, rank=2))
+    spec = {"spectrum": "paired_uniform", "min": 0.2, "max": 1.8}
+    matrices = {}
+    for kind in ("spd", "diagonal", "hidden_grouped_diagonal"):
+        rule = {name: spec | {"kind": kind, "seed": seed}
+                for name, seed in (("Lambda1", 17), ("Lambda2", 23))}
+        matrices[kind] = make_rule(rule, problem, space="parameters")
+    for name, columns in (("Lambda1", 2), ("Lambda2", 3)):
+        ordered = matrices["diagonal"][name].diagonal().sort().values
+        assert_close(torch.linalg.eigvalsh(matrices["spd"][name]), ordered)
+        per_neuron = ordered.reshape(4, columns)
+        expected = per_neuron if name == "Lambda1" else per_neuron.T
+        assert_close(matrices["hidden_grouped_diagonal"][name], torch.diag(expected.flatten()))
+
+
+@pytest.mark.parametrize("kind", ["diagonal", "spd"])
+@pytest.mark.parametrize("size", [7, 8])
+def test_paired_uniform_spectrum_has_fixed_mean_and_bounds(kind, size):
+    problem = make_problem(config(h=size))
+    spec = {"kind": kind, "spectrum": "paired_uniform", "min": 0.2, "max": 1.8, "seed": 17}
+    before = torch.random.get_rng_state().clone()
+    matrix = make_rule({"Lambda1": spec}, problem)["Lambda1"]
+    repeated = make_rule({"Lambda1": spec}, problem)["Lambda1"]
+    changed = make_rule({"Lambda1": spec | {"seed": 18}}, problem)["Lambda1"]
+    eigenvalues = torch.linalg.eigvalsh(matrix)
+    assert eigenvalues.mean().item() == pytest.approx(1, abs=1e-14)
+    assert eigenvalues.min() >= 0.2 - 1e-12
+    assert eigenvalues.max() <= 1.8 + 1e-12
+    assert_close(eigenvalues + eigenvalues.flip(0), torch.full((size,), 2.0, dtype=torch.float64))
+    assert torch.equal(matrix, repeated)
+    assert not torch.equal(matrix, changed)
+    assert torch.equal(before, torch.random.get_rng_state())
+
+
+def test_paired_uniform_width_changes_preserve_basis_and_relative_spectrum():
+    problem = make_problem(config())
+    spec = {"kind": "spd", "spectrum": "paired_uniform", "seed": 17}
+    narrow = make_rule({"Lambda1": spec | {"min": 0.95, "max": 1.05}}, problem)["Lambda1"]
+    wide = make_rule({"Lambda1": spec | {"min": 0.2, "max": 1.8}}, problem)["Lambda1"]
+    identity = torch.eye(8, dtype=torch.float64)
+    assert_close(wide - identity, 16 * (narrow - identity))
 
 
 def test_sample_batch_uses_only_supplied_rng_and_symmetric_roots():

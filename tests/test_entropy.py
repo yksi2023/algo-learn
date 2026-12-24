@@ -12,7 +12,7 @@ from theory import compute_target, construct_minimizer, gradient_penalty
 
 
 @pytest.fixture
-def dense_task():
+def dense_task(request):
     problem = make_problem({
         "problem": {
             "dimensions": {"d": 2, "m": 3, "h": 4, "rank": 2},
@@ -25,14 +25,15 @@ def dense_task():
     rule = make_rule({
         "Lambda1": {"kind": "spd", "min": 0.6, "max": 2.0},
         "Lambda2": {"kind": "spd", "min": 0.8, "max": 1.7},
-    }, problem)
+    }, problem, space=getattr(request, "param", "rows"))
     rng = torch.Generator().manual_seed(119)
     W1 = 0.4 * torch.randn(4, 2, generator=rng, dtype=torch.float64)
     W2 = 0.6 * torch.randn(3, 4, generator=rng, dtype=torch.float64)
     return problem, rule, W1, W2
 
 
-@pytest.mark.parametrize("batch_size", [1, 2])
+@pytest.mark.parametrize("dense_task,batch_size", [("rows", 1), ("rows", 2), ("parameters", 2)],
+                         indirect=["dense_task"])
 def test_off_fit_penalty_matches_exact_gaussian_quadrature(dense_task, batch_size):
     problem, rule, W1, W2 = dense_task
     # These nodes reproduce all normal moments through degree five. The
@@ -53,10 +54,14 @@ def test_off_fit_penalty_matches_exact_gaussian_quadrature(dense_task, batch_siz
         G1 = (G1[:, None] + G1[None, :]) / 2
         G2 = (G2[:, None] + G2[None, :]) / 2
         probabilities = probabilities[:, None] * probabilities[None, :]
-    penalties = (
-        torch.einsum("...ij,ik,...kj->...", G1, rule["Lambda1"], G1)
-        + torch.einsum("...ij,ik,...kj->...", G2, rule["Lambda2"], G2)
-    )
+    if rule.get("space") == "parameters":
+        g1, g2 = G1.flatten(-2), G2.flatten(-2)
+        penalties = ((g1 @ rule["Lambda1"]) * g1).sum(-1) + ((g2 @ rule["Lambda2"]) * g2).sum(-1)
+    else:
+        penalties = (
+            torch.einsum("...ij,ik,...kj->...", G1, rule["Lambda1"], G1)
+            + torch.einsum("...ij,ik,...kj->...", G2, rule["Lambda2"], G2)
+        )
     integrated = float((probabilities * penalties).sum())
     actual = expected_gradient_penalty(problem, rule, W1, W2, batch_size)
     assert actual == pytest.approx(integrated, rel=1e-12, abs=1e-12)

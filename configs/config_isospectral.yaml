@@ -1,0 +1,40 @@
+problem:
+  dimensions: {d: 32, m: 32, h: 64, rank: 32}
+  V: {kind: svd, spectrum: linear, min: 1.0, max: 4.0}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+rules:
+  sgd:
+    Lambda1: {kind: identity}
+    Lambda2: {kind: identity}
+  scaled_1_to_4:
+    Lambda1: {kind: scaled_identity, scale: 0.5}
+    Lambda2: {kind: scaled_identity, scale: 2.0}
+  scaled_4_to_1:
+    Lambda1: {kind: scaled_identity, scale: 2.0}
+    Lambda2: {kind: scaled_identity, scale: 0.5}
+  scaled_both:
+    Lambda1: {kind: scaled_identity, scale: 2.0}
+    Lambda2: {kind: scaled_identity, scale: 2.0}
+  diagonal_narrow:
+    Lambda1: {kind: diagonal, min: 0.8, max: 1.2}
+    Lambda2: {kind: diagonal, min: 0.9, max: 1.1}
+  spd_narrow:
+    Lambda1: {kind: spd, min: 0.8, max: 1.2, seed: 17}
+    Lambda2: {kind: spd, min: 0.9, max: 1.1, seed: 23}
+  diagonal_wide:
+    Lambda1: {kind: diagonal, min: 0.2, max: 1.8}
+    Lambda2: {kind: diagonal, min: 0.4, max: 1.6}
+  spd_wide:
+    Lambda1: {kind: spd, min: 0.2, max: 1.8, seed: 17}
+    Lambda2: {kind: spd, min: 0.4, max: 1.6, seed: 23}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  steps: 40000
+  logging: {eval_every: 100, checkpoint_every: 4000, tail_fraction: 0.2}
+
+seeds: {problem: 11, init: [101, 102, 103], data: [201, 202, 203]}
+runtime: {device: "cuda:0", dtype: float64, threads: 1}

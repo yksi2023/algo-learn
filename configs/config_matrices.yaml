@@ -7,16 +7,20 @@ problem:
 
 rules:
   sgd:
+    label: '$\Lambda_1=\Lambda_2=I$'
     Lambda1: {kind: identity}
     Lambda2: {kind: identity}
   random_diagonal:
+    label: 'Random diagonal matrices'
     Lambda1: {kind: diagonal, spectrum: uniform, min: 0.5, max: 1.5, seed: 17}
     Lambda2: {kind: diagonal, spectrum: uniform, min: 0.5, max: 1.5, seed: 23}
   spd_1:
+    label: 'Dense matrices, same spectra as diagonal'
     # Same eigenvalues as random_diagonal; randomly rotated eigenvectors.
     Lambda1: {kind: spd, spectrum: uniform, min: 0.5, max: 1.5, seed: 17}
     Lambda2: {kind: spd, spectrum: uniform, min: 0.5, max: 1.5, seed: 23}
   spd_2:
+    label: 'Dense matrices, wider spectra'
     # A second independent dense pair, with a wider eigenvalue range.
     Lambda1: {kind: spd, spectrum: uniform, min: 0.2, max: 1.8, seed: 31}
     Lambda2: {kind: spd, spectrum: uniform, min: 0.2, max: 1.8, seed: 37}

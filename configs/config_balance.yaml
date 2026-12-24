@@ -1,0 +1,24 @@
+experiment: balance
+learning_rate_space: parameters
+problem:
+  widths: [16, 12, 12, 16]
+  noise_std: 1.0
+rules: [linear, relu]
+# Draw independently in this range, then divide by each layer's sample mean.
+diagonal: {min: 0.2, max: 1.8}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  init_scale: 1.0
+  steps: 1000000
+  eval_batches: 4096
+  logging: {dense_early: true, eval_every: 10000, checkpoint_every: 50000}
+
+# Each column is one paired Linear/ReLU repeat. The teacher weights are fixed.
+seeds:
+  problem: 11
+  init: [101, 102, 103, 104, 105]
+  data: [201, 202, 203, 204, 205]
+  rates: [301, 302, 303, 304, 305]
+  evaluation: [401, 402, 403, 404, 405]

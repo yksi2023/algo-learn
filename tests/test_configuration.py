@@ -77,6 +77,27 @@ def test_selection_and_overrides(config, tmp_path):
     assert config["runtime"]["device"] == "cuda:0"
 
 
+def test_matrix_seed_lists_resolve_per_repeat(config, tmp_path):
+    config["rules"]["matrices"] = {
+        "Lambda1": {"kind": "spd", "spectrum": "paired_uniform", "min": 0.5, "max": 1.5, "seed": [17, 18]},
+        "Lambda2": {"kind": "spd", "spectrum": "paired_uniform", "min": 0.5, "max": 1.5, "seed": 23},
+    }
+    validate_config(config)
+    runs = expand_runs(config, "pilot", tmp_path, rule_name="matrices")
+    assert [item["rules"]["matrices"]["Lambda1"]["seed"] for item in runs] == [17, 18]
+    assert [item["rules"]["matrices"]["Lambda2"]["seed"] for item in runs] == [23, 23]
+    assert config["rules"]["matrices"]["Lambda1"]["seed"] == [17, 18]
+    selected = expand_runs(config, "pilot", tmp_path, rule_name="matrices", repeat=1)
+    assert selected[0]["rules"]["matrices"]["Lambda1"]["seed"] == 18
+
+
+@pytest.mark.parametrize("seeds,message", [([17], "per repeat"), ([17, -1], "Seeds")])
+def test_matrix_seed_lists_are_validated_at_entry(config, seeds, message):
+    config["rules"]["second_layer"]["Lambda1"] = {"kind": "spd", "seed": seeds}
+    with pytest.raises(ValueError, match=message):
+        validate_config(config)
+
+
 def test_file_paths_are_relative_to_config(tmp_path):
     folder = tmp_path / "configurations"
     folder.mkdir()
@@ -93,7 +114,7 @@ def test_file_paths_are_relative_to_config(tmp_path):
     ("config_matrices.yaml", 12), ("config_sgd.yaml", 5),
 ])
 def test_supplied_configs(filename, count, tmp_path):
-    config = load_config(Path(__file__).with_name(filename))
+    config = load_config(Path(__file__).resolve().parents[1] / "configs" / filename)
     assert len(expand_runs(config, "sample", tmp_path)) == count
     assert config["problem"]["dimensions"] == {"d": 32, "m": 32, "h": 64, "rank": 32}
     assert config["runtime"]["device"] == "cuda:0"

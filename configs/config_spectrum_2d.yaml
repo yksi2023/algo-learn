@@ -1,0 +1,41 @@
+# Two-dimensional task; otherwise use the same spectrum sweep and training settings.
+# Paired eigenvalues have mean one; bases and draws are shared across widths.
+problem:
+  dimensions: {d: 2, m: 2, h: 2, rank: 2}
+  V: {kind: diagonal, values: [4.0, 1.0]}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+rules:
+  sgd:
+    Lambda1: {kind: identity}
+    Lambda2: {kind: identity}
+  spread005:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.95, max: 1.05, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.95, max: 1.05, seed: [2001, 2002, 2003, 2004, 2005]}
+  spread010:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.9, max: 1.1, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.9, max: 1.1, seed: [2001, 2002, 2003, 2004, 2005]}
+  spread020:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.8, max: 1.2, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.8, max: 1.2, seed: [2001, 2002, 2003, 2004, 2005]}
+  spread040:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.6, max: 1.4, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.6, max: 1.4, seed: [2001, 2002, 2003, 2004, 2005]}
+  spread060:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.4, max: 1.6, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.4, max: 1.6, seed: [2001, 2002, 2003, 2004, 2005]}
+  spread080:
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [1001, 1002, 1003, 1004, 1005]}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.2, max: 1.8, seed: [2001, 2002, 2003, 2004, 2005]}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  steps: 20000
+  init_scale: 0.1
+  logging: {eval_every: 50, checkpoint_every: 2000, tail_fraction: 0.2}
+
+seeds: {problem: 11, init: [101, 102, 103, 104, 105], data: [201, 202, 203, 204, 205]}
+numerics: {rtol: 1.0e-10, atol: 1.0e-12, gap_rtol: 1.0e-8}
+runtime: {device: "cuda:0", dtype: float64, threads: 1}

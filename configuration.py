@@ -9,6 +9,7 @@ import yaml
 
 
 DEFAULTS = {
+    "learning_rate_space": "rows",  # Existing configurations use left multiplication.
     "train": {
         "eta": 0.001, "batch_size": 16, "steps": 100000, "init_scale": 0.1,
         "logging": {"eval_every": 100, "checkpoint_every": 1000, "tail_fraction": 0.2},
@@ -37,10 +38,23 @@ def _merge(defaults: dict, supplied: dict) -> dict:
 def validate_config(config: dict) -> None:
     """Check user-supplied training controls once, when loading the YAML file."""
     train, seeds, runtime = config["train"], config["seeds"], config["runtime"]
+    balance = config.get("experiment") == "balance"
+    if config.get("learning_rate_space", "rows") not in ("parameters", "rows"):
+        raise ValueError("learning_rate_space must be 'parameters' or 'rows'")
     for key in ("eta", "init_scale"):
         if not math.isfinite(train[key]) or train[key] <= 0:
             raise ValueError(f"train.{key} must be finite and positive")
     counts = {key: train[key] for key in ("batch_size", "steps")}
+    if balance:
+        counts["eval_batches"] = train["eval_batches"]
+        if config["learning_rate_space"] != "parameters":
+            raise ValueError("Balance uses one diagonal rate per parameter")
+        if not set(config["rules"]) <= {"linear", "relu"}:
+            raise ValueError("Balance experiments use linear or relu")
+        if not 0 < config["diagonal"]["min"] <= config["diagonal"]["max"]:
+            raise ValueError("Diagonal learning rates require 0 < min <= max")
+        if len(config["problem"]["widths"]) < 3:
+            raise ValueError("Neuron balance requires at least one hidden layer")
     counts.update({key: train["logging"][key] for key in ("eval_every", "checkpoint_every")})
     counts["threads"] = runtime["threads"]
     for key, value in counts.items():
@@ -48,14 +62,14 @@ def validate_config(config: dict) -> None:
             raise ValueError(f"{key} must be a positive integer")
     if not 0 < train["logging"]["tail_fraction"] <= 1:
         raise ValueError("tail_fraction must be in (0, 1]")
-    if not seeds["init"] or len(seeds["init"]) != len(seeds["data"]):
-        raise ValueError("Initialization and data seeds must be nonempty paired lists")
-    for key in ("init", "data"):
+    all_seeds = [seeds["problem"]]
+    paired = ("init", "data", "rates", "evaluation") if balance else ("init", "data")
+    for key in paired:
+        if not seeds[key] or len(seeds[key]) != len(seeds["init"]):
+            raise ValueError(f"seeds.{key} must be a nonempty list paired with seeds.init")
         if len(set(seeds[key])) != len(seeds[key]):
             raise ValueError(f"seeds.{key} must be distinct across repeats")
-    for seed in [seeds["problem"], *seeds["init"], *seeds["data"]]:
-        if type(seed) is not int or not 0 <= seed < 2**63:
-            raise ValueError("Seeds must be integers in [0, 2**63)")
+        all_seeds.extend(seeds[key])
     if runtime["dtype"] != "float64":
         raise ValueError("This implementation uses float64")
     for key, value in config["numerics"].items():
@@ -65,12 +79,30 @@ def validate_config(config: dict) -> None:
         raise ValueError("At least one learning rule is required")
     for name in config["rules"]:
         validate_name(name)
+        if balance:
+            continue
+        rule = config["rules"][name]
+        for layer in ("Lambda1", "Lambda2"):
+            if "seed" not in rule[layer]:
+                continue
+            matrix_seeds = rule[layer]["seed"]
+            if isinstance(matrix_seeds, list):
+                if len(matrix_seeds) != len(seeds["init"]):
+                    raise ValueError(f"{name}.{layer}.seed must have one seed per repeat")
+            else:
+                matrix_seeds = [matrix_seeds]
+            all_seeds.extend(matrix_seeds)
+    for seed in all_seeds:
+        if type(seed) is not int or not 0 <= seed < 2**63:
+            raise ValueError("Seeds must be integers in [0, 2**63)")
 
 
 def load_config(path: str | Path) -> dict:
     path = Path(path).resolve()
     config = _merge(DEFAULTS, yaml.safe_load(path.read_text(encoding="utf-8")))
     validate_config(config)
+    if config.get("experiment") == "balance":
+        return config
     specs = [config["problem"][key] for key in ("V", "Sigma_x", "Sigma_epsilon")]
     specs += [rule[key] for rule in config["rules"].values() for key in ("Lambda1", "Lambda2")]
     for spec in specs:
@@ -99,8 +131,14 @@ def expand_runs(
         for index in ([repeat] if repeat is not None else range(count)):
             single = deepcopy(config)
             single.update(rule_name=name, repeat=index)
-            for key in ("init", "data"):
-                single["seeds"][key] = config["seeds"][key][index]
+            for key, values in config["seeds"].items():
+                if isinstance(values, list):
+                    single["seeds"][key] = values[index]
+            if config.get("experiment") != "balance":
+                for layer in ("Lambda1", "Lambda2"):
+                    spec = single["rules"][name][layer]
+                    if isinstance(spec.get("seed"), list):
+                        spec["seed"] = spec["seed"][index]
             single["runtime"].update(
                 run_id=f"{suite_id}-{name}-{index}", suite_id=suite_id,
                 records_dir=str((Path(records_dir) / suite_id).resolve()),

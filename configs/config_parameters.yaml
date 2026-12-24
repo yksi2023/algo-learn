@@ -1,0 +1,23 @@
+# Both matrices act on all row-stacked weights of their respective layers.
+learning_rate_space: parameters
+problem:
+  dimensions: {d: 32, m: 32, h: 64, rank: 32}
+  V: {kind: svd, spectrum: linear, max: 4.0, min: 1.0}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+rules:
+  sgd:
+    Lambda1: {kind: identity}
+    Lambda2: {kind: identity}
+  dense:
+    label: 'Dense positive definite matrices, eigenvalues in [0.5, 1.5]'
+    Lambda1: {kind: spd, spectrum: paired_uniform, min: 0.5, max: 1.5, seed: 17}
+    Lambda2: {kind: spd, spectrum: paired_uniform, min: 0.5, max: 1.5, seed: 23}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  steps: 20000
+  logging: {eval_every: 50, checkpoint_every: 1000, tail_fraction: 0.2}
+seeds: {problem: 11, init: [101, 102, 103], data: [201, 202, 203]}
