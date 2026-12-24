@@ -1,6 +1,7 @@
 """Read experiment settings and expand paired seeds into individual runs."""
 
 from copy import deepcopy
+from itertools import product
 import math
 from pathlib import Path
 import re
@@ -39,12 +40,23 @@ def validate_config(config: dict) -> None:
     """Check user-supplied training controls once, when loading the YAML file."""
     train, seeds, runtime = config["train"], config["seeds"], config["runtime"]
     balance = config.get("experiment") == "balance"
+    deep = config.get("experiment") == "deep"
     if config.get("learning_rate_space", "rows") not in ("parameters", "rows"):
         raise ValueError("learning_rate_space must be 'parameters' or 'rows'")
     for key in ("eta", "init_scale"):
         if not math.isfinite(train[key]) or train[key] <= 0:
             raise ValueError(f"train.{key} must be finite and positive")
     counts = {key: train[key] for key in ("batch_size", "steps")}
+    if deep:
+        problem = config["problem"]
+        if any(problem[key]["kind"] != "identity" for key in ("Sigma_x", "Sigma_epsilon")):
+            raise ValueError("The deep experiment assumes identity input and noise second moments")
+        if config["learning_rate_space"] != "parameters" or not set(config["rules"]) <= {"sgd", "diagonal", "dense"}:
+            raise ValueError("Use parameter-space rates with sgd, diagonal or dense")
+        for name, widths in config["architectures"].items():
+            validate_name(name)
+            if min(widths) < problem["dimensions"]["rank"]:
+                raise ValueError(f"{name} has a hidden layer narrower than rank(V)")
     if balance:
         counts["eval_batches"] = train["eval_batches"]
         if config["learning_rate_space"] != "parameters":
@@ -63,7 +75,11 @@ def validate_config(config: dict) -> None:
     if not 0 < train["logging"]["tail_fraction"] <= 1:
         raise ValueError("tail_fraction must be in (0, 1]")
     all_seeds = [seeds["problem"]]
-    paired = ("init", "data", "rates", "evaluation") if balance else ("init", "data")
+    paired = ["init", "data"]
+    if balance or deep:
+        paired.append("rates")
+    if balance:
+        paired.append("evaluation")
     for key in paired:
         if not seeds[key] or len(seeds[key]) != len(seeds["init"]):
             raise ValueError(f"seeds.{key} must be a nonempty list paired with seeds.init")
@@ -79,7 +95,7 @@ def validate_config(config: dict) -> None:
         raise ValueError("At least one learning rule is required")
     for name in config["rules"]:
         validate_name(name)
-        if balance:
+        if balance or deep:
             continue
         rule = config["rules"][name]
         for layer in ("Lambda1", "Lambda2"):
@@ -101,7 +117,7 @@ def load_config(path: str | Path) -> dict:
     path = Path(path).resolve()
     config = _merge(DEFAULTS, yaml.safe_load(path.read_text(encoding="utf-8")))
     validate_config(config)
-    if config.get("experiment") == "balance":
+    if config.get("experiment") in ("balance", "deep"):
         return config
     specs = [config["problem"][key] for key in ("V", "Sigma_x", "Sigma_epsilon")]
     specs += [rule[key] for rule in config["rules"].values() for key in ("Lambda1", "Lambda2")]
@@ -114,7 +130,7 @@ def load_config(path: str | Path) -> dict:
 def expand_runs(
     config: dict, suite_id: str, records_dir: str | Path, *,
     rule_name: str | None = None, repeat: int | None = None,
-    device: str | None = None, steps: int | None = None,
+    device: str | None = None, steps: int | None = None, architecture: str | None = None,
 ) -> list[dict]:
     """Each repeat uses the same initialization/data seed pair across rules."""
     validate_name(suite_id)
@@ -126,26 +142,35 @@ def expand_runs(
         raise ValueError(f"repeat must be in 0..{count - 1}")
     if steps is not None and steps <= 0:
         raise ValueError("--steps must be positive")
+    if architecture is not None and architecture not in config.get("architectures", {}):
+        raise ValueError(f"Unknown architecture: {architecture}")
+    networks = [architecture] if architecture else config.get("architectures", [None])
+    repeats = [repeat] if repeat is not None else range(count)
+    root = Path(records_dir).resolve() / suite_id
     runs = []
-    for name in names:
-        for index in ([repeat] if repeat is not None else range(count)):
-            single = deepcopy(config)
-            single.update(rule_name=name, repeat=index)
-            for key, values in config["seeds"].items():
-                if isinstance(values, list):
-                    single["seeds"][key] = values[index]
-            if config.get("experiment") != "balance":
-                for layer in ("Lambda1", "Lambda2"):
-                    spec = single["rules"][name][layer]
-                    if isinstance(spec.get("seed"), list):
-                        spec["seed"] = spec["seed"][index]
-            single["runtime"].update(
-                run_id=f"{suite_id}-{name}-{index}", suite_id=suite_id,
-                records_dir=str((Path(records_dir) / suite_id).resolve()),
-            )
-            if device is not None:
-                single["runtime"]["device"] = device
-            if steps is not None:
-                single["train"]["steps"] = steps
-            runs.append(single)
+    for network, name, index in product(networks, names, repeats):
+        single = deepcopy(config)
+        single.update(rule_name=name, repeat=index)
+        for key, values in config["seeds"].items():
+            if isinstance(values, list):
+                single["seeds"][key] = values[index]
+        folder, stem = root, f"{suite_id}-{name}-{index}"
+        if network:
+            hidden = single.pop("architectures")[network]
+            dims = single["problem"]["dimensions"]
+            dims["h"] = min(hidden)
+            single["problem"]["widths"] = [dims["d"], *hidden, dims["m"]]
+            single["architecture"] = network
+            folder, stem = root / network / name, str(index)
+        elif config.get("experiment") != "balance":
+            for layer in ("Lambda1", "Lambda2"):
+                spec = single["rules"][name][layer]
+                if isinstance(spec.get("seed"), list):
+                    spec["seed"] = spec["seed"][index]
+        single["runtime"].update(run_id=stem, suite_id=suite_id, records_dir=str(folder))
+        if device is not None:
+            single["runtime"]["device"] = device
+        if steps is not None:
+            single["train"]["steps"] = steps
+        runs.append(single)
     return runs

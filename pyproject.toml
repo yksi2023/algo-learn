@@ -1,7 +1,7 @@
 [project]
 name = "algorithm-dependent-representation-learning"
 version = "0.1.0"
-description = "Algorithm Dependent Representation Learning: experiments with two-layer linear networks"
+description = "Algorithm Dependent Representation Learning in linear and ReLU networks"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [

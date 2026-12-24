@@ -9,6 +9,7 @@ import time
 import torch
 
 import balance
+import deep
 from evaluate import evaluate
 from problem import sample_batch, sample_weights
 
@@ -146,7 +147,7 @@ def train(problem, rule, target, config, state=None):
     """
     settings = config["train"]
     steps = settings["steps"]
-    is_balance = config.get("experiment") == "balance"
+    experiment = config.get("experiment")
     eval_every = settings["logging"]["eval_every"]
     dense_early = settings["logging"].get("dense_early", False)
     checkpoint_every = settings["logging"]["checkpoint_every"]
@@ -158,7 +159,7 @@ def train(problem, rule, target, config, state=None):
     csv_path = checkpoint_path.with_suffix(".csv")
     sampling_device = "cuda" if state is None else state.get("sampling_device", "cpu")
     rng = torch.Generator(device=device if sampling_device == "cuda" else "cpu")
-    depth = len(problem["teacher"]) if is_balance else 2
+    depth = len(rule["rates"]) if experiment in ("balance", "deep") else 2
     names = [f"W{i}" for i in range(1, depth + 1)]
     if state is None:
         initial = initialize(problem, config, torch.Generator().manual_seed(config["seeds"]["init"]))
@@ -176,7 +177,9 @@ def train(problem, rule, target, config, state=None):
         initial = [state[f"initial_{name}"] for name in names]
         start, prior_elapsed = state["step"], state["elapsed_seconds"]
         rng.set_state(state["data_rng_state"])
-    if is_balance:
+    if experiment == "deep":
+        step, measure = deep.prepare(weights, problem, rule, target, settings, rng)
+    elif experiment == "balance":
         step, measure = balance.prepare(weights, problem, rule, config, rng)
     else:
         step, measure = _prepare_representation(weights, problem, rule, target, settings, rng)
@@ -207,6 +210,10 @@ def train(problem, rule, target, config, state=None):
 
     history = _resume_history(csv_path, state) if state is not None else [metric_record(0)]
     folder.mkdir(parents=True, exist_ok=True)
+    snapshots = set()
+    if experiment == "deep":
+        (folder / "snapshots").mkdir(exist_ok=True)
+        snapshots = set(settings["logging"]["snapshot_steps"]) | {steps}
     with csv_path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, history[0].keys())
         writer.writeheader()
@@ -214,8 +221,10 @@ def train(problem, rule, target, config, state=None):
         handle.flush()
         final_state = save_checkpoint(start, prior_elapsed)
         current = start
+        pending = iter(sorted(n for n in snapshots if n > start))
+        next_snapshot = next(pending, steps)
         while current < steps:
-            end = min(steps, next_evaluation(current, eval_every, dense_early),
+            end = min(steps, next_snapshot, next_evaluation(current, eval_every, dense_early),
                       (current // checkpoint_every + 1) * checkpoint_every)
             count = end - current
             if graph is not None:
@@ -228,6 +237,10 @@ def train(problem, rule, target, config, state=None):
             row = metric_record(current)
             writer.writerow(row)
             handle.flush()
+            if current in snapshots:
+                snapshot = {"weights": [w.cpu() for w in weights], "M": target["M"]}
+                _atomic_save(snapshot, folder / "snapshots" / f"{checkpoint_path.stem}-{current}.pt")
+                next_snapshot = next(pending, steps)
             if current % checkpoint_every == 0 or current == steps:
                 final_state = save_checkpoint(current, row["elapsed_seconds"])
     return final_state

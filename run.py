@@ -11,6 +11,7 @@ import platform
 import torch
 
 import balance
+import deep
 from configuration import expand_runs, load_config
 from problem import make_problem, make_rule
 from theory import compute_target
@@ -53,7 +54,7 @@ def _execute(problem: dict, rule: dict, target: dict, config: dict, metadata: di
     metadata.pop("error", None)
     _write_json(path, metadata)
     start = 0 if state is None else state["step"]
-    print(f"{runtime['run_id']}: steps {start} -> {config['train']['steps']} on {runtime['device']}", flush=True)
+    print(f"{path.with_suffix('')}: steps {start} -> {config['train']['steps']} on {runtime['device']}", flush=True)
     try:
         final = train(problem, rule, target, config, state=state)
     except (Exception, KeyboardInterrupt) as exc:
@@ -63,26 +64,31 @@ def _execute(problem: dict, rule: dict, target: dict, config: dict, metadata: di
         raise
     metadata.update(status="completed", updated_at=_now(), last_step=final["step"])
     _write_json(path, metadata)
-    print(f"{runtime['run_id']}: completed", flush=True)
+    print(f"{path.with_suffix('')}: completed", flush=True)
 
 
 def run_new(configs: list[dict]) -> None:
     prepare_runtime(configs[0]["runtime"])
-    records = Path(configs[0]["runtime"]["records_dir"])
-    records.mkdir(parents=True, exist_ok=True)
     for config in configs:
+        records = Path(config["runtime"]["records_dir"])
+        records.mkdir(parents=True, exist_ok=True)
         run_id = config["runtime"]["run_id"]
         if any((records / f"{run_id}{suffix}").exists() for suffix in (".json", ".csv", ".pt")):
             raise FileExistsError(f"{run_id} already exists; choose a new ID or use --resume")
 
-    is_balance = configs[0].get("experiment") == "balance"
-    problem = balance.make_problem(configs[0]) if is_balance else make_problem(configs[0])
+    experiment = configs[0].get("experiment")
     environment = environment_info(configs[0]["runtime"]["device"])
     for config in configs:
         runtime, name = config["runtime"], config["rule_name"]
-        if is_balance:
+        if experiment == "balance":
+            problem = balance.make_problem(config)
             rule, target = balance.make_rule(config, problem), None
+        elif experiment == "deep":
+            problem = make_problem(config)
+            rule = deep.make_rule(config)
+            target = deep.compute_target(problem, rule)
         else:
+            problem = make_problem(config)
             rule = make_rule(config["rules"][name], problem, space=config["learning_rate_space"])
             target = compute_target(problem, rule)
         metadata = {
@@ -127,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id", help="Suite ID; actual IDs append the rule and zero-based repeat")
     parser.add_argument("--records", type=Path, help="Result root; runs go in <root>/<run-id>/ (default: ./records)")
     parser.add_argument("--rule", help="Run one configured rule")
+    parser.add_argument("--architecture", help="Select one deep architecture, e.g. L4H64")
     parser.add_argument("--repeat", type=int, help="Run one zero-based paired seed index")
     parser.add_argument("--device", help="CUDA GPU: cuda or cuda:N (default: configured device)")
     parser.add_argument("--steps", type=int, help="Total steps for a new run")
@@ -141,9 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.checkpoint_every is not None and args.checkpoint_every <= 0:
         parser.error("--checkpoint-every must be positive")
     if args.resume:
-        if any(value is not None for value in (args.run_id, args.records, args.rule, args.repeat, args.steps, args.from_checkpoint)):
+        if any(value is not None for value in (args.run_id, args.records, args.rule, args.repeat,
+                                                args.steps, args.from_checkpoint, args.architecture)):
             parser.error("--resume accepts only --until-step, --device and --checkpoint-every overrides")
-        paths = sorted(args.resume.glob("*.pt")) if args.resume.is_dir() else [args.resume]
+        paths = (sorted(p for p in args.resume.rglob("*.pt") if p.parent.name != "snapshots")
+                 if args.resume.is_dir() else [args.resume])
         if not paths:
             parser.error("The selected directory contains no checkpoints")
         for path in paths:
@@ -154,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("New experiments require --run-id; --until-step and --checkpoint-every are only for --resume")
         config = load_config(args.config or ROOT / "configs/config_parameters.yaml")
         configs = expand_runs(config, args.run_id, args.records or Path("records"),
-                              rule_name=args.rule, repeat=args.repeat, device=args.device, steps=args.steps)
+                              rule_name=args.rule, repeat=args.repeat, device=args.device, steps=args.steps,
+                              architecture=args.architecture)
         if args.from_checkpoint:
             for config in configs:
                 config["runtime"]["initial_checkpoint"] = str(args.from_checkpoint.resolve())

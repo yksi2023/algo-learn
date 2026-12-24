@@ -1,6 +1,6 @@
 # Algorithm Dependent Representation Learning
 
-Experiments with fixed matrix learning rates. The two-layer linear model tests predictions for representation geometry. Deeper linear and ReLU networks test weighted neuron and layer balance.
+Experiments on how fixed matrix learning rates affect hidden representations in linear networks, with additional tests of neuron and layer balance in linear and ReLU networks.
 
 ## Setup
 
@@ -10,6 +10,40 @@ Python 3.13, PyTorch 2.14.0 and an NVIDIA GPU with a CUDA 13.0-compatible driver
 uv python install 3.13
 uv sync --locked --group dev
 ```
+
+## Deep linear networks and weighted alignment
+
+Run the 15 configurations with one seed, then plot a common snapshot.
+
+```bash
+uv run --locked python run.py --config configs/config_deep.yaml --run-id pilot --repeat 0 --steps 200000
+uv run --locked python plot_deep.py --run-id pilot --step 200000
+```
+
+For the full staged experiment on Slurm, start with a fresh ID.
+
+```bash
+bash cluster/submit_deep.sh deep01 gpu_4090,gpu_5090
+```
+
+The three stages use 2, 6 and 8 single-GPU workers. At 200,000 steps the pilot covers one seed. At 20 million and 200 million steps all 45 runs contribute. Each stage resumes existing checkpoints, starts any new seeds and generates figures before the next stage begins.
+
+The [preset](configs/config_deep.yaml) pairs stochastic gradient descent, random diagonal rates and dense positive definite rates at depths 2, 3, 4 and 6 with hidden width 64. A second depth-4 network uses width 32. All networks share a 32-dimensional linear map and standard Gaussian inputs and label noise. Within a repeat, each architecture shares initial weights and training batches across the three rules.
+
+The first and last rate matrices act on all row-stacked parameters of their respective layers. The interior updates use a Kronecker product applied by left and right multiplication. The diagonal and dense rules share the spectrum of every layer. Spectra have mean one and lie in [0.2, 1.8] at the ends and [0.5, 1.5] for each interior factor.
+
+Each trajectory lives in `records/<run-id>/<architecture>/<rule>/`. The numbered checkpoints store the full training state. Smaller files in `snapshots/` store all weights and the precomputed metrics for later comparisons.
+
+```bash
+uv run --locked python run.py --resume records/pilot/L4H64/dense/0.pt --until-step 20000000
+uv run --locked python plot_deep.py --run-id deep01 --step 200000000
+```
+
+Figures and CSV summaries are saved in `figures/<step>/` within each suite. With no `--step`, the plotter uses the latest snapshot shared by all complete repeats.
+
+- **Curves** show population loss and mean relative error across hidden layers. With $P_i=W_i\cdots W_1$, the prediction for $P_i^\top M_i P_i$ is $c_i^2(V^\top V)^{1/2}$. The error retains the predicted scale.
+- **Layer errors** show the same comparison for each layer and the ordinary Gram error for SGD and diagonal rates. Dense rates can yield multiple ordinary Gram targets.
+- **Alignment** compares all 42 hidden layers using Frobenius cosines of ordinary, weighted and shuffled Gram matrices. Shuffling permutes $M_i$ within each width. The paired summaries vary one of algorithm, depth or width while holding the layer index and other two settings fixed.
 
 ## Neuron and layer balance
 
@@ -31,7 +65,7 @@ Pairs with two zero totals are omitted. `inactive_neurons` counts omitted neuron
 
 `records/balance01/` contains `balance.csv`, `balance.png` and `balance.pdf`. The two panels show mean ± SD across seeds. The dashed line at zero marks the theoretical equilibrium.
 
-## Representation experiments
+## Two-layer experiments
 
 ```bash
 uv run --locked python run.py --config configs/config_parameters.yaml --run-id parameters01
@@ -92,7 +126,7 @@ uv run --locked python plot_spectrum.py --run-id spectrum01
 - `configs/config_anisotropic.yaml`: nonidentity input and noise covariances.
 - `configs/config_matrices_small_eta.yaml`: smaller learning rate.
 
-`run.py` and `configuration.py` manage suites and paired seeds. `train.py` handles GPU execution, logging and checkpoints for both experiments. `balance.py` contains the teacher, forward and backward passes, and balance metrics. The two-layer experiments use `problem.py`, `theory.py` and `evaluate.py`.
+`run.py` and `configuration.py` manage suites and paired seeds. `train.py` handles GPU execution, logging and checkpoints. `network.py` shares the forward and backward passes between `deep.py` and `balance.py`. The original two-layer experiments use `problem.py`, `theory.py` and `evaluate.py`.
 
 Each suite occupies `records/<run-id>/`. Each run has a CSV history, JSON configuration/status, and a checkpoint containing current weights and RNG state. Checkpoints do not duplicate the full metric history or past weights. Keep the CSV, JSON, and checkpoint together when moving runs. Results are excluded from Git.
 

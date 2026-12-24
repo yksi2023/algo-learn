@@ -1,0 +1,35 @@
+experiment: deep
+learning_rate_space: parameters
+problem:
+  dimensions: {d: 32, m: 32, rank: 32}
+  V: {kind: svd, spectrum: linear, max: 4.0, min: 1.0}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+# Hidden widths in forward order. Input and output sizes come from dimensions.
+architectures:
+  L2H64: [64]
+  L3H64: [64, 64]
+  L4H64: [64, 64, 64]
+  L6H64: [64, 64, 64, 64, 64]
+  L4H32: [32, 32, 32]
+rules: [sgd, diagonal, dense]
+spectra:
+  ends: [0.2, 1.8]
+  interior: [0.5, 1.5]  # Each of the two Kronecker factors
+
+train:
+  eta: 0.001
+  batch_size: 16
+  init_scale: 1.0
+  steps: 200000000
+  logging:
+    dense_early: true
+    eval_every: 10000
+    checkpoint_every: 1000000
+    snapshot_steps: [5000, 200000, 1000000, 20000000, 100000000, 200000000]
+seeds:
+  problem: 11
+  init: [101, 102, 103]
+  data: [201, 202, 203]
+  rates: [301, 302, 303]
