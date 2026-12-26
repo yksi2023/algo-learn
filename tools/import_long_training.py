@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 
-from train import CSV_FIELDS
+from algo_learn.train import CSV_FIELDS
 
 
 def import_runs(source, records, suite_id):

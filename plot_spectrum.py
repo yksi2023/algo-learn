@@ -16,7 +16,7 @@ import sys
 import torch
 
 from plot import COLORS, METRICS, RunRecord, _mean_std, _write_summary, gram_label, read_runs, summarize_curves, summarize_run
-from theory import construct_minimizer, gradient_penalty
+from algo_learn.theory import construct_minimizer, gradient_penalty
 
 
 def checkpoint_diagnostics(state: dict) -> dict[str, float]:

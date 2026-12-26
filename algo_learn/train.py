@@ -8,10 +8,9 @@ import time
 
 import torch
 
-import balance
-import deep
-from evaluate import evaluate
-from problem import sample_batch, sample_weights
+from algo_learn import balance, deep
+from algo_learn.evaluate import evaluate
+from algo_learn.problem import sample_batch, sample_weights
 
 CSV_FIELDS = (
     "step", "population_loss", "fit_excess", "entropy", "k_relative_error",
@@ -74,23 +73,25 @@ def _atomic_save(state, path):
     temporary.replace(path)
 
 
-def capture_steps(step, weights, rng, count):
+def capture_steps(advance, weights, generators, count):
     """Capture updates without consuming training weights or random draws."""
+    # Warm-up executes real updates. Restore every seed's stream and weights
+    # so enabling the graph leaves the first training batch unchanged.
     saved = [w.clone() for w in weights]
-    saved_rng = rng.get_state()
+    saved_rng = [rng.get_state() for rng in generators]
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
         for _ in range(3):
-            step()
+            advance(1)
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        for _ in range(count):
-            step()
+        advance(count)
     for weight, original in zip(weights, saved):
         weight.copy_(original)
-    rng.set_state(saved_rng)
+    for rng, state in zip(generators, saved_rng):
+        rng.set_state(state)
     return graph
 
 
@@ -104,6 +105,47 @@ def next_evaluation(step, every, dense_early=False):
             interval = min(every, interval)
             return min(boundary, (step // interval + 1) * interval)
     return (step // every + 1) * every
+
+
+def updates(advance, weights, generators, start, settings, snapshots, *, graph_steps=50):
+    """Replay GPU updates only up to the next measurement or save boundary."""
+    log = settings["logging"]
+    steps = settings["steps"]
+    checkpoint = log["checkpoint_every"]
+    every = log["eval_every"]
+    block = min(50, graph_steps, every, checkpoint)
+    use_graph = (settings.get("cuda_graph", True) and generators[0].device.type == "cuda"
+                 and steps - start >= 128)
+    graph = None
+
+    current = start
+    for boundary in sorted(n for n in snapshots | {steps} if start < n <= steps):
+        while current < boundary:
+            end = min(boundary, next_evaluation(current, every, log.get("dense_early", False)),
+                      (current // checkpoint + 1) * checkpoint)
+            count = end - current
+            # Keep the early 50-step measurements. Once the intervals grow,
+            # a longer graph overlaps data preparation with more updates.
+            # Capture at most once per size, including after a restart.
+            if use_graph and count >= block:
+                length = min(graph_steps, every, checkpoint)
+                if graph is None or block < length <= count:
+                    if length <= count:
+                        block = length
+                    with torch.cuda.device(weights[0].device):
+                        graph = capture_steps(advance, weights, generators, block)
+            # A block is a sequence of SGD steps with fresh samples. Finish
+            # short intervals exactly, even if the checkpoint splits a block.
+            blocks, remainder = divmod(count, block)
+            for _ in range(blocks):
+                if graph is None:
+                    advance(block)
+                else:
+                    graph.replay()
+            if remainder:
+                advance(remainder)
+            current = end
+            yield current
 
 
 def _prepare_representation(weights, problem, rule, target, settings, rng):
@@ -148,8 +190,6 @@ def train(problem, rule, target, config, state=None):
     settings = config["train"]
     steps = settings["steps"]
     experiment = config.get("experiment")
-    eval_every = settings["logging"]["eval_every"]
-    dense_early = settings["logging"].get("dense_early", False)
     checkpoint_every = settings["logging"]["checkpoint_every"]
     device = torch.device(config["runtime"]["device"])
     if device.type != "cuda":
@@ -184,10 +224,10 @@ def train(problem, rule, target, config, state=None):
     else:
         step, measure = _prepare_representation(weights, problem, rule, target, settings, rng)
 
-    graph_steps = min(50, eval_every, checkpoint_every)
-    use_graph = settings.get("cuda_graph", True) and sampling_device == "cuda" and steps - start >= 128
-    with torch.cuda.device(device):
-        graph = capture_steps(step, weights, rng, graph_steps) if use_graph else None
+    def advance(count):
+        for _ in range(count):
+            step()
+
     started = time.perf_counter()
 
     def metric_record(n):
@@ -220,27 +260,13 @@ def train(problem, rule, target, config, state=None):
         writer.writerows(history)
         handle.flush()
         final_state = save_checkpoint(start, prior_elapsed)
-        current = start
-        pending = iter(sorted(n for n in snapshots if n > start))
-        next_snapshot = next(pending, steps)
-        while current < steps:
-            end = min(steps, next_snapshot, next_evaluation(current, eval_every, dense_early),
-                      (current // checkpoint_every + 1) * checkpoint_every)
-            count = end - current
-            if graph is not None:
-                for _ in range(count // graph_steps):
-                    graph.replay()
-                count %= graph_steps
-            for _ in range(count):
-                step()
-            current = end
+        for current in updates(advance, weights, [rng], start, settings, snapshots):
             row = metric_record(current)
             writer.writerow(row)
             handle.flush()
             if current in snapshots:
                 snapshot = {"weights": [w.cpu() for w in weights], "M": target["M"]}
                 _atomic_save(snapshot, folder / "snapshots" / f"{checkpoint_path.stem}-{current}.pt")
-                next_snapshot = next(pending, steps)
             if current % checkpoint_every == 0 or current == steps:
                 final_state = save_checkpoint(current, row["elapsed_seconds"])
     return final_state

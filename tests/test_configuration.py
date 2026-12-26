@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from configuration import DEFAULTS, expand_runs, load_config, validate_config
+from algo_learn.configuration import DEFAULTS, expand_runs, load_config, validate_config
 
 
 def minimal_config():

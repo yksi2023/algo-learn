@@ -5,10 +5,10 @@ import csv
 import pytest
 import torch
 
-from evaluate import evaluate
-from problem import make_problem, make_rule, sample_batch
-from theory import compute_target
-import train as training
+from algo_learn.evaluate import evaluate
+from algo_learn.problem import make_problem, make_rule, sample_batch
+from algo_learn.theory import compute_target
+from algo_learn import train as training
 
 
 def small_config(tmp_path, run_id="check", *, steps=10, eval_every=3, checkpoint_every=4):

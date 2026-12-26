@@ -6,9 +6,9 @@ import math
 import pytest
 import torch
 
-from evaluate import evaluate, expected_gradient_penalty
-from problem import make_problem, make_rule
-from theory import compute_target, construct_minimizer, gradient_penalty
+from algo_learn.evaluate import evaluate, expected_gradient_penalty
+from algo_learn.problem import make_problem, make_rule
+from algo_learn.theory import compute_target, construct_minimizer, gradient_penalty
 
 
 @pytest.fixture

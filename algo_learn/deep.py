@@ -2,8 +2,8 @@
 
 import torch
 
-from network import gradients
-from problem import DTYPE, _child_seed, _generator, _orthogonal, _spectrum
+from algo_learn.network import gradients
+from algo_learn.problem import DTYPE, _child_seed, _generator, _orthogonal, _spectrum
 
 
 def make_rule(config):
@@ -59,9 +59,10 @@ def compute_target(problem, rule):
     _, sigma, Rt = torch.linalg.svd(problem["V"], full_matrices=False)
     sigma, Rt = sigma[:rank], Rt[:rank]
     metrics, norm_sq = [], []
-    ordinary = None if rule["name"] == "dense" else []
+    dense = rule["name"] in ("dense", "gaussian")
+    ordinary = None if dense else []
     for gamma, omega in zip(rule["gamma"], rule["omega"]):
-        if rule["name"] == "dense":
+        if dense:
             values, basis = torch.linalg.eigh(omega)
             root = (basis * values.sqrt()) @ basis.T
             mu, Q = torch.linalg.eigh(root @ gamma @ root)

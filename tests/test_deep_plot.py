@@ -1,7 +1,11 @@
+import csv
+import json
+
 import numpy as np
 import pytest
 import torch
 
+import plot_deep
 from plot_deep import alignment, compare_layers, history, paired_snapshots, shuffle_indices
 
 
@@ -49,3 +53,35 @@ def test_shared_snapshot_step_and_layer_averages(tmp_path):
     mean, sd = final["weighted"]
     np.testing.assert_allclose(mean, [.1, .4])
     np.testing.assert_allclose(sd, [0, np.sqrt(.02)])
+
+
+def test_gaussian_alignment_pairs_existing_sgd_snapshots(tmp_path, monkeypatch):
+    # The two ordinary kernels differ, but applying each layer's metric cancels the scale.
+    identity = torch.eye(2, dtype=torch.float64)
+    scale = torch.diag(torch.tensor([2., 1.], dtype=torch.float64))
+    metadata = {"config": {"seeds": {"problem": 1, "init": 2, "data": 3}, "problem": {},
+                           "train": {"eta": .001, "batch_size": 16, "init_scale": 1}}}
+    for suite, rule, first in (("old", "sgd", identity), ("new", "gaussian", scale)):
+        for depth, width in plot_deep.NETWORKS:
+            folder = tmp_path / suite / f"L{depth}H{width}" / rule
+            (folder / "snapshots").mkdir(parents=True)
+            (folder / "0.json").write_text(json.dumps(metadata))
+            state = {"weights": [first] + [identity] * (depth - 1),
+                     "M": [first.inverse().square()] * (depth - 1)}
+            torch.save(state, folder / "snapshots/0-50.pt")
+    monkeypatch.setattr(plot_deep, "plot_errors", lambda *args: None)
+    monkeypatch.setattr(plot_deep, "_save_figure", lambda fig, *_: plot_deep.plt.close(fig))
+    args = ["--records", str(tmp_path), "--run-id", "new", "--sgd-run-id", "old"]
+    plot_deep.main(args)
+    output = tmp_path / "new/figures/50"
+    with (output / "alignment.csv").open() as f:
+        assert len(list(csv.DictReader(f))) == 2 * 28**2
+    with (output / "comparisons.csv").open() as f:
+        rows = [r for r in csv.DictReader(f) if r["varied"] == "rule"]
+    assert [r["metric"] for r in rows] == ["ordinary", "weighted"]
+    assert [float(r["mean"]) for r in rows] == pytest.approx([5 / np.sqrt(34), 1.])
+
+    metadata["config"]["seeds"]["data"] += 1
+    (folder / "0.json").write_text(json.dumps(metadata))
+    with pytest.raises(SystemExit):
+        plot_deep.main(args)

@@ -5,8 +5,8 @@ import json
 import pytest
 import torch
 
-from configuration import expand_runs, load_config
-from organize_records import organize
+from algo_learn.configuration import expand_runs, load_config
+from tools.organize_records import organize
 import run
 
 

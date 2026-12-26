@@ -5,8 +5,8 @@ from itertools import pairwise
 import pytest
 import torch
 
-import deep
-from problem import DTYPE, make_problem
+from algo_learn import deep
+from algo_learn.problem import DTYPE, make_problem
 
 
 def config(name, widths):

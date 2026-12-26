@@ -51,8 +51,12 @@ def validate_config(config: dict) -> None:
         problem = config["problem"]
         if any(problem[key]["kind"] != "identity" for key in ("Sigma_x", "Sigma_epsilon")):
             raise ValueError("The deep experiment assumes identity input and noise second moments")
-        if config["learning_rate_space"] != "parameters" or not set(config["rules"]) <= {"sgd", "diagonal", "dense"}:
-            raise ValueError("Use parameter-space rates with sgd, diagonal or dense")
+        if config["learning_rate_space"] != "parameters":
+            raise ValueError("Deep experiments require parameter-space learning rates")
+        if config["rules"] != ["gaussian"] and not set(config["rules"]) <= {"sgd", "diagonal", "dense"}:
+            raise ValueError("Use gaussian on its own, or select from sgd, diagonal and dense")
+        for label in config.get("paired_rates", {}):
+            validate_name(label)
         for name, widths in config["architectures"].items():
             validate_name(name)
             if min(widths) < problem["dimensions"]["rank"]:
@@ -131,6 +135,7 @@ def expand_runs(
     config: dict, suite_id: str, records_dir: str | Path, *,
     rule_name: str | None = None, repeat: int | None = None,
     device: str | None = None, steps: int | None = None, architecture: str | None = None,
+    paired: bool = False,
 ) -> list[dict]:
     """Each repeat uses the same initialization/data seed pair across rules."""
     validate_name(suite_id)
@@ -148,7 +153,8 @@ def expand_runs(
     repeats = [repeat] if repeat is not None else range(count)
     root = Path(records_dir).resolve() / suite_id
     runs = []
-    for network, name, index in product(networks, names, repeats):
+    rate_groups = config["paired_rates"] if paired else [None]
+    for network, name, group, index in product(networks, names, rate_groups, repeats):
         single = deepcopy(config)
         single.update(rule_name=name, repeat=index)
         for key, values in config["seeds"].items():
@@ -162,6 +168,10 @@ def expand_runs(
             single["problem"]["widths"] = [dims["d"], *hidden, dims["m"]]
             single["architecture"] = network
             folder, stem = root / network / name, str(index)
+            if group is not None:
+                single["identity_fraction"] = single["paired_rates"][group]
+                single["rate_group"] = group
+                folder = root / group / network / name
         elif config.get("experiment") != "balance":
             for layer in ("Lambda1", "Lambda2"):
                 spec = single["rules"][name][layer]

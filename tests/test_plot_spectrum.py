@@ -7,8 +7,8 @@ import torch
 
 from plot import rule_label
 from plot_spectrum import checkpoint_diagnostics, plot_spectra, summarize_spectra
-from problem import make_problem, make_rule
-from theory import compute_target, construct_minimizer
+from algo_learn.problem import make_problem, make_rule
+from algo_learn.theory import compute_target, construct_minimizer
 
 
 def example_state(identity=False):

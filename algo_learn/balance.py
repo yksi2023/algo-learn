@@ -2,8 +2,8 @@
 
 import torch
 
-from network import forward, gradients
-from problem import DTYPE, sample_weights
+from algo_learn.network import forward, gradients
+from algo_learn.problem import DTYPE, sample_weights
 
 
 def make_problem(config):

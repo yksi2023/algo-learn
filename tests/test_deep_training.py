@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 import torch
 
-import deep
+from algo_learn import deep
 import run
-from problem import DTYPE, sample_weights
+from algo_learn.problem import DTYPE, sample_weights
 
 
 @pytest.mark.parametrize("name", ["sgd", "diagonal", "dense"])

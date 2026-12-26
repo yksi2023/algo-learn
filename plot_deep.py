@@ -1,6 +1,7 @@
 """Plot deep linear networks at a shared snapshot, including weighted PRH."""
 
 import argparse
+import json
 from itertools import combinations
 from pathlib import Path
 
@@ -22,6 +23,10 @@ RULES = {
     "sgd": ("Stochastic gradient descent", "#1666A5", "-", "o"),
     "diagonal": ("Random diagonal", "#C64E00", "--", "s"),
     "dense": ("Dense positive definite", "#00836D", "-.", "^"),
+}
+GAUSSIAN_RULES = {
+    "sgd": RULES["sgd"],
+    "gaussian": ("Random dense", "#C64E00", "--", "s"),
 }
 KERNELS = ("ordinary", "weighted", "shuffled")
 STYLE = {
@@ -52,10 +57,13 @@ def history(folder, repeats, step):
     return data["step"][0], curves, final
 
 
-def plot_errors(folders, repeats, step, output):
+def plot_errors(folders, repeats, step, output, rules=RULES):
     curves, panels = plt.subplots(2, 4, figsize=(14.6, 6.4), sharex=True, sharey="row")
-    layers, axes = plt.subplots(2, 1, figsize=(12.9, 6.7), sharex=True)
-    metrics = ("ordinary", "weighted")
+    # Dense rates can yield more than one ordinary Gram, so compare weighted errors.
+    metrics = ("weighted",) if "gaussian" in rules else ("ordinary", "weighted")
+    layers, axes = plt.subplots(len(metrics), 1, figsize=(12.9, 1.3 + 2.7 * len(metrics)),
+                                sharex=True, squeeze=False)
+    axes = axes[:, 0]
     rows = []
     offset = 0
     ticks, labels = [], []
@@ -69,7 +77,7 @@ def plot_errors(folders, repeats, step, output):
             for ax in axes:
                 ax.axvline(offset, color="#B9C5D1", lw=1)
         offset += depth
-        for j, (rule, (name, color, style, marker)) in enumerate(RULES.items()):
+        for j, (rule, (name, color, style, marker)) in enumerate(rules.items()):
             steps, series, final = history(folders[rule, depth, width], repeats, step)
             if width == 64:
                 for ax, values in zip(panels[:, col], series):
@@ -78,8 +86,10 @@ def plot_errors(folders, repeats, step, output):
                                     lw=0, rasterized=True)
                     ax.plot(steps, mean, color=color, ls=style, lw=1.9, label=name, rasterized=True)
             for metric, (mean, sd) in final.items():
+                if metric not in metrics:
+                    continue
                 ax = axes[metrics.index(metric)]
-                shift = (j - (0.5 if metric == "ordinary" else 1)) * .22
+                shift = (j - (0.5 if metric == "ordinary" else (len(rules) - 1) / 2)) * .22
                 ax.errorbar(x + shift, mean, yerr=sd, fmt=marker, ms=6, capsize=3,
                             label=name, color=color, lw=1.4)
                 for i, (value, err) in enumerate(zip(mean, sd), 1):
@@ -104,7 +114,8 @@ def plot_errors(folders, repeats, step, output):
     curves.tight_layout(rect=(0, .04, 1, .94), h_pad=.75)
     _save_figure(curves, output, "curves")
 
-    for metric, ax, kernel in zip(metrics, axes, (r"$P_i^\top P_i$", r"$P_i^\top M_i P_i$")):
+    for metric, ax in zip(metrics, axes):
+        kernel = r"$P_i^\top M_i P_i$" if metric == "weighted" else r"$P_i^\top P_i$"
         ax.set_ylabel("Relative error\n" + kernel)
         ax.grid(axis="y")
         errors = [r["mean"] for r in rows if r["metric"] == metric]
@@ -117,10 +128,11 @@ def plot_errors(folders, repeats, step, output):
         else:
             ax.yaxis.set_major_formatter(PercentFormatter(1))
             ax.set_ylim(bottom=min(0, ax.dataLim.ymin * 1.1))
-    axes[1].set_xlim(.35, ticks[-1] + .65)
-    axes[1].set_xticks(ticks, labels)
-    handles, names = axes[1].get_legend_handles_labels()
-    layers.legend(handles[:3], names[:3], ncol=3, loc="upper center")
+    axes[-1].set_xlim(.35, ticks[-1] + .65)
+    axes[-1].set_xticks(ticks, labels)
+    handles, names = axes[-1].get_legend_handles_labels()
+    count = len(rules)
+    layers.legend(handles[:count], names[:count], ncol=count, loc="upper center")
     layers.text(.5, .025, f"Hidden layer   ·   {step:,} updates   ·   {note}", ha="center")
     layers.tight_layout(rect=(0, .04, 1, .94))
     _save_figure(layers, output, "layer_errors")
@@ -136,10 +148,13 @@ def shuffle_indices(widths):
     return order
 
 
-def alignment(prefixes, metrics, order):
-    """Pairwise Frobenius cosines of ordinary, weighted and shuffled Grams."""
+def alignment(prefixes, metrics, order=None):
+    """Pairwise Frobenius cosines of ordinary and weighted Grams, optionally shuffled."""
     matrices = []
-    for weights in ([None] * len(prefixes), metrics, [metrics[k] for k in order]):
+    choices = [[None] * len(prefixes), metrics]
+    if order is not None:
+        choices.append([metrics[k] for k in order])
+    for weights in choices:
         grams = torch.stack([p.T @ p if m is None else p.T @ m @ p
                              for p, m in zip(prefixes, weights)]).flatten(1)
         unit = grams / torch.linalg.vector_norm(grams, dim=1, keepdim=True)
@@ -156,15 +171,15 @@ def compare_layers(keys, scores):
         a, b = zip(*pairs)
         # Average pairs within each seed first. Pairs are dependent.
         mean, sd = mean_sd(scores[:, :, a, b].mean(axis=-1))
-        for k, metric in enumerate(KERNELS):
+        for k, metric in enumerate(KERNELS[:len(mean)]):
             rows.append(dict(varied=field, pairs=len(pairs), metric=metric, mean=mean[k], sd=sd[k]))
     return rows
 
 
-def plot_alignment(folders, repeats, step, output):
+def plot_alignment(folders, repeats, step, output, rules=RULES):
     keys = [(*key, i) for key in folders for i in range(1, key[1])]
     labels = [f"{rule}/L{depth}H{width}/{i}" for rule, depth, width, i in keys]
-    order = shuffle_indices([key[2] for key in keys])
+    order = None if "gaussian" in rules else shuffle_indices([key[2] for key in keys])
     scores = []
     for repeat in repeats:
         prefixes, metrics = [], []
@@ -183,10 +198,13 @@ def plot_alignment(folders, repeats, step, output):
     mean, sd = mean_sd(scores)
     rows = [dict(metric=metric, layer_a=label_a, layer_b=label_b,
                  mean=mean[k, a, b], sd=sd[k, a, b])
-            for k, metric in enumerate(KERNELS)
+            for k, metric in enumerate(KERNELS[:len(mean)])
             for a, label_a in enumerate(labels) for b, label_b in enumerate(labels)]
     _write_summary(output / "alignment.csv", rows)
     _write_summary(output / "comparisons.csv", compare_layers(keys, scores))
+    if "gaussian" in rules:
+        plot_gaussian_alignment(mean, repeats, step, output)
+        return
 
     # A shared square-root scale resolves small differences near perfect alignment.
     lower = min(mean.min(), .999)
@@ -222,6 +240,36 @@ def plot_alignment(folders, repeats, step, output):
     _save_figure(fig, output, "alignment")
 
 
+def plot_gaussian_alignment(mean, repeats, step, output):
+    """One cell per pair of hidden layers, grouped by architecture then rule."""
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 7), sharey=True)
+    bounds = np.cumsum([depth - 1 for depth, _ in NETWORKS] * 2)
+    centers = (np.r_[0, bounds[:-1]] + bounds - 1) / 2
+    labels = [f"{depth}×{width}" for depth, width in NETWORKS] * 2
+    for ax, values, title in zip(axes, mean, ("Ordinary inner product", "Weighted inner product")):
+        image = ax.imshow(values, vmin=0, vmax=1, cmap="viridis", interpolation="nearest")
+        ax.set_title(title, pad=10)
+        ax.set_xticks(centers, labels, fontsize=9, rotation=45, ha="right", rotation_mode="anchor")
+        ax.set_yticks(centers, labels, fontsize=10)
+        ax.tick_params(length=0)
+        ax.spines[:].set_visible(False)
+        for edge in bounds[:-1]:
+            lw = 2 if edge == bounds[-1] / 2 else .55
+            ax.axvline(edge - .5, lw=lw, color="white")
+            ax.axhline(edge - .5, lw=lw, color="white")
+        for x, label in ((.25, "SGD"), (.75, "Random dense")):
+            ax.text(x, -.12, label, transform=ax.transAxes, ha="center", weight="bold")
+            if ax == axes[0]:
+                ax.text(-.125, 1 - x, label, transform=ax.transAxes, va="center",
+                        weight="bold", rotation=90)
+    fig.subplots_adjust(left=.073, right=.93, top=.93, bottom=.19, wspace=.06)
+    fig.colorbar(image, ax=axes, fraction=.025, pad=.02, label="Alignment")
+    note = f"Mean across {len(repeats)} seeds" if len(repeats) > 1 else "Single seed"
+    fig.text(.5, .035, f"Depth × width, hidden layers in order   ·   {step:,} updates   ·   {note}",
+             ha="center")
+    _save_figure(fig, output, "alignment")
+
+
 def paired_snapshots(folders, step):
     """A repeat is ready only when every rule and architecture has its snapshot."""
     common = set.intersection(*({p.stem for p in f.glob("snapshots/*.pt")} for f in folders))
@@ -234,24 +282,43 @@ def paired_snapshots(folders, step):
     return step, sorted(r for r, steps in by_repeat.items() if step in steps)
 
 
+def pairing_settings(folder, repeat):
+    """Repeat indices from separate suites can refer to different training samples."""
+    config = json.loads((folder / f"{repeat}.json").read_text())["config"]
+    seeds = [config["seeds"][k] for k in ("problem", "init", "data")]
+    training = [config["train"][k] for k in ("eta", "batch_size", "init_scale")]
+    return config["problem"], seeds, training
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--sgd-run-id", help="Compare Gaussian rates with SGD from this existing suite")
     parser.add_argument("--records", type=Path, default=Path("records"))
     parser.add_argument("--step", type=int, help="Snapshot step (default: latest common snapshot)")
     args = parser.parse_args(argv)
     root = args.records / args.run_id
-    folders = {(rule, depth, width): root / f"L{depth}H{width}" / rule
-               for rule in RULES for depth, width in NETWORKS}
+    rules = GAUSSIAN_RULES if args.sgd_run_id else RULES
+    folders = {}
+    for rule in rules:
+        source = args.records / args.sgd_run_id if rule == "sgd" and args.sgd_run_id else root
+        for depth, width in NETWORKS:
+            folders[rule, depth, width] = source / f"L{depth}H{width}" / rule
     step, repeats = paired_snapshots(folders.values(), args.step)
     if not repeats:
         parser.error("No complete paired snapshot at the requested step")
+    if args.sgd_run_id:
+        for depth, width in NETWORKS:
+            for repeat in repeats:
+                sgd, dense = (pairing_settings(folders[name, depth, width], repeat) for name in rules)
+                if sgd != dense:
+                    parser.error(f"Unpaired SGD and Gaussian settings for L{depth}H{width}, repeat {repeat}")
     output = root / "figures" / str(step)
     output.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(1)
     with plt.rc_context(STYLE):
-        plot_errors(folders, repeats, step, output)
-        plot_alignment(folders, repeats, step, output)
+        plot_errors(folders, repeats, step, output, rules)
+        plot_alignment(folders, repeats, step, output, rules)
     print(f"Saved plots and statistics for repeats {repeats} in {output}")
 
 

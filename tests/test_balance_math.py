@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from balance import balance_metrics, gradients
+from algo_learn.balance import balance_metrics, gradients
 
 
 @pytest.mark.parametrize("activation", ["linear", "relu"])

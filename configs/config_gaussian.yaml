@@ -1,0 +1,40 @@
+experiment: deep
+learning_rate_space: parameters
+problem:
+  dimensions: {d: 32, m: 32, rank: 32}
+  V: {kind: svd, spectrum: linear, max: 4.0, min: 1.0}
+  Sigma_x: {kind: identity}
+  Sigma_epsilon: {kind: identity}
+
+# Match the SGD runs in config_deep.yaml. With --paired a GPU can run all five.
+architectures:
+  L2H64: [64]
+  L3H64: [64, 64]
+  L4H64: [64, 64, 64]
+  L6H64: [64, 64, 64, 64, 64]
+  L4H32: [32, 32, 32]
+rules: [gaussian]
+# Each layer uses (0.9 I + 0.1 G) on the left and (0.001 I + 0.999 O)
+# on the right. G and O are independent normalized Gaussian covariances.
+identity_fraction: {gamma: 0.9, omega: 0.001}
+
+# --paired replaces the single setting above with these two matched runs.
+paired_rates:
+  raw: {gamma: 0.0, omega: 0.0}
+  mix01: {gamma: 0.01, omega: 0.01}
+
+train:
+  eta: 0.001
+  batch_size: 16
+  init_scale: 1.0
+  steps: 200000000
+  logging:
+    dense_early: true
+    eval_every: 10000
+    checkpoint_every: 1000000
+    snapshot_steps: [5000, 200000, 1000000, 20000000, 100000000, 200000000, 300000000, 400000000]
+seeds:
+  problem: 11
+  init: [101, 102, 103]
+  data: [201, 202, 203]
+  rates: [301, 302, 303]

@@ -4,9 +4,9 @@
 def forward(weights, x, activation):
     layers = [x]
     for weight in weights[:-1]:
-        hidden = layers[-1] @ weight.T
+        hidden = layers[-1] @ weight.mT
         layers.append(hidden.relu() if activation == "relu" else hidden)
-    return layers + [layers[-1] @ weights[-1].T]
+    return layers + [layers[-1] @ weights[-1].mT]
 
 
 def gradients(weights, x, y, activation):

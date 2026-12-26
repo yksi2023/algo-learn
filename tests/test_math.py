@@ -11,9 +11,9 @@ import math
 import pytest
 import torch
 
-from evaluate import evaluate
-from problem import make_problem, make_rule, sample_batch
-from theory import compute_target, construct_minimizer, gradient_penalty
+from algo_learn.evaluate import evaluate
+from algo_learn.problem import make_problem, make_rule, sample_batch
+from algo_learn.theory import compute_target, construct_minimizer, gradient_penalty
 
 
 def config(d=4, m=4, h=8, rank=4):

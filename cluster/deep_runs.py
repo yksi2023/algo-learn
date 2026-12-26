@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from configuration import expand_runs, load_config
+from algo_learn.configuration import expand_runs, load_config
 from run import resume, run_new
 
 

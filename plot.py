@@ -433,7 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         paths = []
         metrics = ("population_loss", "k_relative_error") if args.metric == "primary" else (args.metric,)
         if "population_loss" in metrics:
-            from problem import make_problem
+            from algo_learn.problem import make_problem
             import torch
             for run in runs:
                 if "population_loss" not in run.rows[0]:
